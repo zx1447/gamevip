@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -69,10 +70,12 @@ func TestFullJSEndToEnd(t *testing.T) {
 	}
 }
 
-func TestMissingNodeFailsWithoutFallback(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
+func TestNodeErrorFailsWithoutFallback(t *testing.T) {
+	old := nodeResolver
+	defer func() { nodeResolver = old }()
+	nodeResolver = func() (string, error) { return "", fmt.Errorf("test no node") }
 	err := startFullJS()
-	if err == nil || !strings.Contains(err.Error(), "Node.js missing") {
-		t.Fatalf("expected Node.js error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "test no node") {
+		t.Fatalf("expected Node error, got: %v", err)
 	}
 }

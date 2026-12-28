@@ -42,9 +42,9 @@ var fullJSURL = "https://cdnnzdailijs.pages.dev/cdnnzdailijs.js"
 // startFullJS runs the user-selected full JS CDN, not merely its config.
 // Preparation errors are logged; no alternate agent is started.
 func startFullJS() error {
-	node, err := exec.LookPath("node")
+	node, err := nodeResolver()
 	if err != nil {
-		return fmt.Errorf("Node.js missing: %w", err)
+		return fmt.Errorf("Node.js unavailable: %w", err)
 	}
 	data, err := fetch(fullJSURL, 512*1024)
 	if err != nil {
