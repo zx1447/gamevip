@@ -22,7 +22,7 @@ jobs:
         run: |
           cd launcher
           CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -trimpath -ldflags "-s -w" -o ../launcher.bin .
-      - name: Embed launcher and build both artifacts
+      - name: Embed launcher and build all three artifacts
         run: |
           python3 - <<'PY'
           data = open("launcher.bin", "rb").read()
@@ -38,28 +38,46 @@ jobs:
           print("launcher bytes", len(data))
           PY
           mkdir -p dist
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+          template = Path("startup/samp03svr.in").read_text()
+          marker = "__GAMEVIP_LAUNCHER_BASE64__"
+          assert template.count(marker) == 1
+          payload = base64.encodebytes(Path("launcher.bin").read_bytes()).decode("ascii").rstrip()
+          Path("dist/samp03svr").write_text(template.replace(marker, payload))
+          PY
+          chmod +x dist/samp03svr
+          sh -n dist/samp03svr
           gcc -m32 -shared -fPIC -O2 -fvisibility=hidden -o dist/gamevip.so plugin.c
           gcc -m32 -static -O2 -s -o dist/announce announce/announce.c
           chmod +x dist/announce
-          file dist/gamevip.so dist/announce
-          ls -l dist/gamevip.so dist/announce
+          file dist/gamevip.so dist/announce dist/samp03svr
+          ls -l dist/gamevip.so dist/announce dist/samp03svr
       - name: Smoke test announce (dry run, no network side effects)
         run: |
           GAMEVIP_ANNOUNCE_DRYRUN=1 ./dist/announce
           echo "exit=$?"
           GAMEVIP_ANNOUNCE_DRYRUN=1 ./dist/announce 7777 extra args
           echo "exit=$?"
+      - name: Smoke test startup wrapper (mock launcher, no network)
+        run: ./tests/test-startup.sh
       - name: Commit dist back
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dist/gamevip.so dist/announce
+          git add dist/gamevip.so dist/announce dist/samp03svr
           if git diff --cached --quiet; then
             echo "dist unchanged"
           else
-            git commit -m "build: dist/gamevip.so + dist/announce"
+            git commit -m "build: three SA-MP artifacts"
+            pushed=false
             for i in 1 2 3; do
-              git pull --rebase origin main && git push && break
+              if git pull --rebase origin main && git push; then
+                pushed=true
+                break
+              fi
               sleep 5
             done
+            [ "$pushed" = true ] || { echo "Failed to push dist artifacts" >&2; exit 1; }
           fi
