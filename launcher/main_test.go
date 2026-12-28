@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestRunFullJSHelper(t *testing.T) {
@@ -82,19 +81,11 @@ func TestNodeErrorFailsWithoutFallback(t *testing.T) {
 	}
 }
 
-func TestSupervisorRestartsAndStops(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+func TestRunOnceDoesNotRestart(t *testing.T) {
 	runs := 0
-	run := func(context.Context) error {
-		runs++
-		if runs == 3 {
-			cancel()
-		}
-		return fmt.Errorf("simulated failure")
-	}
-	supervise(ctx, run, time.Millisecond, 5*time.Millisecond, time.Minute)
-	if runs != 3 {
-		t.Fatalf("expected 3 runs, got %d", runs)
+	run := func(context.Context) error { runs++; return fmt.Errorf("simulated failure") }
+	runOnce(context.Background(), run)
+	if runs != 1 {
+		t.Fatalf("expected one run, got %d", runs)
 	}
 }

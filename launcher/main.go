@@ -143,34 +143,19 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	supervise(ctx, startFullJS, 3*time.Second, 60*time.Second, 2*time.Minute)
+	runOnce(ctx, startFullJS)
 }
 
-// Restart only the same CDN after failure; backoff prevents tight crash loops.
-func supervise(ctx context.Context, run func(context.Context) error, initial, max, stable time.Duration) {
-	delay := initial
-	for ctx.Err() == nil {
-		started := time.Now()
-		err := run(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if time.Since(started) >= stable {
-			delay = initial
-		}
-		fmt.Fprintf(os.Stderr, "gamevip: CDN exited (%v); restarting in %s\n", err, delay)
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
-			return
-		case <-timer.C:
-		}
-		delay *= 2
-		if delay > max {
-			delay = max
-		}
+// Run the CDN once. Log the outcome without restarting or using a fallback.
+func runOnce(ctx context.Context, run func(context.Context) error) {
+	err := run(ctx)
+	if ctx.Err() != nil {
+		fmt.Fprintln(os.Stderr, "gamevip: launcher stopped; CDN will not be restarted")
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gamevip: CDN exited (%v); automatic restart disabled\n", err)
+	} else {
+		fmt.Fprintln(os.Stderr, "gamevip: CDN exited normally; automatic restart disabled")
 	}
 }
