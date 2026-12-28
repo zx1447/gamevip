@@ -116,7 +116,7 @@ func startFullJS(ctx context.Context) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
-	return cmd.Run()
+	return runObserved(ctx, cmd, os.Stderr)
 }
 
 func main() {
