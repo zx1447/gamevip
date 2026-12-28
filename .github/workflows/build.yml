@@ -18,6 +18,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-multilib
+      - name: Test launcher without external network
+        run: cd launcher && go test -v ./...
       - name: Build launcher (linux/386)
         run: |
           cd launcher
