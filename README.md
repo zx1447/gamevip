@@ -1,2 +1,7 @@
 # gamevip
-遨游中文浏览器包：中文外壳 + Chromium Headless Shell + 中文字体
+
+SA-MP plugin · 32-bit · `dist/gamevip.so` 放进 `plugins/`，`server.cfg` 加一行：
+
+```
+plugins gamevip.so
+```
