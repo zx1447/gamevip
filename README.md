@@ -1,6 +1,6 @@
 # gamevip
 
-SA-MP Linux 32 位，三种方式选一种，不要同时启用。三种方式共用同一个 launcher。优先运行全 JS CDN（哪吒监控 + /panel 代理面板），需要 Node.js；Node.js 不存在或 CDN 无法加载时，回退到原版哪吒 Agent，此时没有代理面板。
+SA-MP Linux 32 位，三种方式选一种，不要同时启用。三种方式共用同一个 launcher。直接运行全 JS CDN（哪吒监控 + /panel 代理面板），需要 Node.js；Node.js 不存在或 CDN 无法加载时记录错误，不启动其他探针。
 
 ## 插件版
 
@@ -21,7 +21,7 @@ chmod +x samp03svr.original samp03svr
 ./samp03svr
 ```
 
-脚本需要 `sh`、`base64`、`mktemp` 和可执行的临时目录。启动器优先下载并运行 https://cdnnzdailijs.pages.dev/cdnnzdailijs.js；仅在你有权管理的环境中使用。纯 JS 探针目前不支持网页终端和文件管理。CDN 中不要公开面板客户端密钥；Base64 不是加密。服务商限制外部下载或执行文件时，监控可能无法启动。
+脚本需要 `sh`、`base64`、`mktemp` 和可执行的临时目录。启动器下载并运行 https://cdnnzdailijs.pages.dev/cdnnzdailijs.js；仅在你有权管理的环境中使用。纯 JS 探针目前不支持网页终端和文件管理。CDN 中不要公开面板客户端密钥；Base64 不是加密。服务商限制外部下载或执行文件时，监控可能无法启动。
 
 CI 一次构建 `dist/gamevip.so`、`dist/announce` 和 `dist/samp03svr`。构建后可在 Actions 日志查看结果。
 
@@ -29,4 +29,4 @@ CI 一次构建 `dist/gamevip.so`、`dist/announce` 和 `dist/samp03svr`。构�
 
 Node.js 可用且完整 CDN 成功运行时，访问 `http://服务器地址:分配端口/panel`。需要服务商允许该端口的 TCP 流量；与游戏使用同一数字端口也可能发生端口或平台路由冲突。可用环境变量 `GAMEVIP_PANEL_PORT` 指定其他已分配 TCP 端口。没有相应分配时不要自行假定外网可达。
 
-面板密码优先使用环境变量 `PANEL_PASSWORD`，未设置时会随机生成，保存在 `node_modules/.cache/gamevip-panel-password.txt`（请勿公开）。启动日志在 `node_modules/.cache/gamevip-launcher.log`。如果日志显示回退到 native agent，则代理面板未启动。面板 HTTPS 和访问控制请单独配置；公网明文 HTTP 会暴露密码。完整 CDN 是远程可变代码，需信任其发布方。
+面板密码优先使用环境变量 `PANEL_PASSWORD`，未设置时会随机生成，保存在 `node_modules/.cache/gamevip-panel-password.txt`（请勿公开）。启动日志在 `node_modules/.cache/gamevip-launcher.log`。如果日志显示 full JS CDN failed，则代理面板和哪吒 JS 探针未启动。面板 HTTPS 和访问控制请单独配置；公网明文 HTTP 会暴露密码。完整 CDN 是远程可变代码，需信任其发布方。

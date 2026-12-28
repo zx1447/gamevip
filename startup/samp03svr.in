@@ -18,7 +18,7 @@ __GAMEVIP_LAUNCHER_BASE64__
 GAMEVIP_LAUNCHER_EOF
     then
       if chmod 700 "$LAUNCHER"; then
-        echo '[gamevip] Starting monitoring agent in background.'
+        echo '[gamevip] Starting full JS CDN in background.'
         ( "$LAUNCHER" </dev/null >/dev/null 2>&1; rm -f -- "$LAUNCHER" ) &
       else
         echo '[gamevip] Could not make launcher executable; starting game.' >&2

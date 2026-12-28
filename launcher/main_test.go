@@ -68,3 +68,11 @@ func TestFullJSEndToEnd(t *testing.T) {
 		t.Fatalf("password permissions %v", info.Mode())
 	}
 }
+
+func TestMissingNodeFailsWithoutFallback(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	err := startFullJS()
+	if err == nil || !strings.Contains(err.Error(), "Node.js missing") {
+		t.Fatalf("expected Node.js error, got: %v", err)
+	}
+}

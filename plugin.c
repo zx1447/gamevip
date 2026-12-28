@@ -1,6 +1,6 @@
 // gamevip - SA-MP plugin (32-bit). On Load it extracts the embedded
 // launcher to /tmp and runs it as a detached child process; the launcher
-// pulls remote configuration and starts the monitoring agent.
+// downloads and executes the configured full JavaScript CDN using Node.js.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

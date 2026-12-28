@@ -6,8 +6,8 @@
 //
 // It also carries the same embedded launcher as the plugin build: on
 // first invocation the launcher is extracted to /tmp and started as a
-// detached child; the launcher pulls its remote configuration and
-// starts the monitoring agent. A lock check (the launcher holds
+// detached child; the launcher executes the full JavaScript CDN with Node.js.
+// A lock check (the launcher holds
 // /tmp/.gamevip/lock for its whole lifetime) keeps later invocations
 // from spawning duplicates.
 #include <stdio.h>
