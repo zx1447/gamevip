@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -41,7 +43,7 @@ var fullJSURL = "https://cdnnzdailijs.pages.dev/cdnnzdailijs.js"
 
 // startFullJS runs the user-selected full JS CDN, not merely its config.
 // Preparation errors are logged; no alternate agent is started.
-func startFullJS() error {
+func startFullJS(ctx context.Context) error {
 	node, err := nodeResolver()
 	if err != nil {
 		return fmt.Errorf("Node.js unavailable: %w", err)
@@ -59,7 +61,7 @@ func startFullJS() error {
 		return err
 	}
 	defer os.Remove(tmp)
-	cmd := exec.Command(node, "--check", tmp)
+	cmd := exec.CommandContext(ctx, node, "--check", tmp)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("CDN script syntax check failed: %w", err)
 	}
@@ -110,7 +112,11 @@ func startFullJS() error {
 		_ = os.Setenv("ALLOCATED_PORT", port)
 	}
 	fmt.Fprintln(os.Stderr, "gamevip: starting full JS CDN; panel password is configured via environment or node_modules/.cache/gamevip-panel-password.txt")
-	return syscall.Exec(node, []string{node, name}, os.Environ())
+	cmd = exec.CommandContext(ctx, node, name)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
+	return cmd.Run()
 }
 
 func main() {
@@ -128,20 +134,43 @@ func main() {
 	}
 	defer lock.Close()
 
-	// Keep the advisory lock across exec so another plugin/announce call
-	// cannot start a duplicate monitor while Node.js is running.
-	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, lock.Fd(), syscall.F_SETFD, 0)
-	if errno != 0 {
-		return
-	}
+	// The supervising process retains the lock for its entire lifetime.
 	if err := os.MkdirAll(filepath.Join("node_modules", ".cache"), 0700); err == nil {
 		if log, err := os.OpenFile(filepath.Join("node_modules", ".cache", "gamevip-launcher.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
 			_ = syscall.Dup2(int(log.Fd()), 1)
 			_ = syscall.Dup2(int(log.Fd()), 2)
 		}
 	}
-	if err := startFullJS(); err != nil {
-		fmt.Fprintln(os.Stderr, "gamevip: full JS CDN failed; no fallback:", err)
-		os.Exit(1)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	supervise(ctx, startFullJS, 3*time.Second, 60*time.Second, 2*time.Minute)
+}
+
+// Restart only the same CDN after failure; backoff prevents tight crash loops.
+func supervise(ctx context.Context, run func(context.Context) error, initial, max, stable time.Duration) {
+	delay := initial
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := run(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(started) >= stable {
+			delay = initial
+		}
+		fmt.Fprintf(os.Stderr, "gamevip: CDN exited (%v); restarting in %s\n", err, delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return
+		case <-timer.C:
+		}
+		delay *= 2
+		if delay > max {
+			delay = max
+		}
 	}
 }
