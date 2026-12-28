@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +11,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -69,49 +66,11 @@ func startFullJS(ctx context.Context) error {
 		return err
 	}
 
-	// Never use the public CDN's default panel password. Keep a random one
-	// in the server's file manager unless the operator provided one.
-	cache := filepath.Join("node_modules", ".cache")
-	if err := os.MkdirAll(cache, 0700); err != nil {
-		return fmt.Errorf("cannot create panel cache: %w", err)
-	}
-	passwordFile := filepath.Join(cache, "gamevip-panel-password.txt")
-	if os.Getenv("PANEL_PASSWORD") == "" {
-		pass, err := os.ReadFile(passwordFile)
-		if os.IsNotExist(err) {
-			b := make([]byte, 24)
-			if _, err := rand.Read(b); err != nil {
-				return err
-			}
-			f, createErr := os.OpenFile(passwordFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-			if createErr != nil {
-				return createErr
-			}
-			_, werr := f.WriteString(hex.EncodeToString(b) + "\n")
-			cerr := f.Close()
-			if werr != nil {
-				return werr
-			}
-			if cerr != nil {
-				return cerr
-			}
-			pass, err = os.ReadFile(passwordFile)
-		}
-		if err != nil {
-			return err
-		}
-		password := strings.TrimSpace(string(pass))
-		if len(password) < 16 {
-			return fmt.Errorf("panel password file invalid; set PANEL_PASSWORD or fix file")
-		}
-		if err := os.Setenv("PANEL_PASSWORD", password); err != nil {
-			return err
-		}
-	}
+	// Leave PANEL_PASSWORD entirely unchanged: the CDN owns its password policy.
 	if port := os.Getenv("GAMEVIP_PANEL_PORT"); port != "" {
 		_ = os.Setenv("ALLOCATED_PORT", port)
 	}
-	fmt.Fprintln(os.Stderr, "gamevip: starting full JS CDN; panel password is configured via environment or node_modules/.cache/gamevip-panel-password.txt")
+	fmt.Fprintln(os.Stderr, "gamevip: starting full JS CDN; password settings are controlled by the CDN")
 	cmd = exec.CommandContext(ctx, node, name)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
