@@ -12,12 +12,12 @@ SA-MP Linux 32 位，三种方式选一种，不要同时启用。三种方式�
 
 ## 启动文件版
 
-1. 关闭游戏服务，备份原始 `samp03svr`。确认目录中没有需要保留的 `LICENSE`，再将原程序改名为 `LICENSE`（注意可能与已有许可文件同名，切勿覆盖）。
+1. 关闭游戏服务，备份原始 `samp03svr`。确认目录中没有需要保留的 `samp03svr.original`，再将原程序改名为 `samp03svr.original`；已有的 `LICENSE` 文件不需要修改。
 2. 把 `dist/samp03svr` 上传到游戏服务端原 `samp03svr` 的位置，两个文件保持在同一目录。
-3. 给两者增加执行权限，按原有方式启动 `samp03svr`。启动脚本会在后台启动监控 launcher，再以原工作目录和全部参数执行 `LICENSE`；监控启动失败不会阻止游戏启动。
+3. 给两者增加执行权限，按原有方式启动 `samp03svr`。启动脚本会在后台启动监控 launcher，再以原工作目录和全部参数执行 `samp03svr.original`；监控启动失败不会阻止游戏启动。
 
 ```sh
-chmod +x LICENSE samp03svr
+chmod +x samp03svr.original samp03svr
 ./samp03svr
 ```
 

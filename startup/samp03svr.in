@@ -3,9 +3,9 @@
 # Keep the server's working directory and all command-line arguments unchanged.
 set -u
 GAME_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
-ORIGINAL="$GAME_DIR/LICENSE"
+ORIGINAL="$GAME_DIR/samp03svr.original"
 if [ ! -f "$ORIGINAL" ] || [ ! -x "$ORIGINAL" ]; then
-  echo '[gamevip] Missing executable LICENSE; rename the original samp03svr to LICENSE first.' >&2
+  echo '[gamevip] Missing executable samp03svr.original; rename the original samp03svr to samp03svr.original first.' >&2
   exit 1
 fi
 if ! command -v base64 >/dev/null 2>&1 || ! command -v mktemp >/dev/null 2>&1; then

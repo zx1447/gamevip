@@ -13,13 +13,13 @@ assert s.count('__GAMEVIP_LAUNCHER_BASE64__') == 1
 pathlib.Path(sys.argv[3]).write_text(s.replace('__GAMEVIP_LAUNCHER_BASE64__',payload))
 PY
 chmod +x "$T/game/samp03svr"
-if TEST_TMP="$T" TMPDIR="$T/tmp" "$T/game/samp03svr" >/dev/null 2>&1; then echo 'missing LICENSE not detected' >&2; exit 1; fi
-cat > "$T/game/LICENSE" <<'SERVER'
+if TEST_TMP="$T" TMPDIR="$T/tmp" "$T/game/samp03svr" >/dev/null 2>&1; then echo 'missing original server not detected' >&2; exit 1; fi
+cat > "$T/game/samp03svr.original" <<'SERVER'
 #!/bin/sh
 printf '%s\n' "$PWD" "$#" "$1" "$2" > "$TEST_TMP/server-result"
 exit 23
 SERVER
-chmod +x "$T/game/LICENSE"
+chmod +x "$T/game/samp03svr.original"
 set +e
 (cd "$T" && TEST_TMP="$T" TMPDIR="$T/tmp" "$T/game/samp03svr" 'hello world' '--test')
 rc=$?
