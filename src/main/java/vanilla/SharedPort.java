@@ -739,8 +739,27 @@ final class SharedPort {
     }
 
     private static Field findField(Class<?> type, String name) {
+        Field field = findFieldNamed(type, name);
+        if (field != null) return field;
+        // 1.21.11 base is obfuscated (channels field = d, ...).
+        for (String[] candidate : VanillaNames.fieldCandidates(type, name)) {
+            field = findFieldNamed(type, candidate[1], candidate[0]);
+            if (field != null) return field;
+        }
+        return null;
+    }
+
+    private static Field findFieldNamed(Class<?> type, String name) {
+        return findFieldNamed(type, name, null);
+    }
+
+    private static Field findFieldNamed(Class<?> type, String name, String declaringClass) {
         Class<?> current = type;
         while (current != null) {
+            if (declaringClass != null && !declaringClass.equals(current.getName())) {
+                current = current.getSuperclass();
+                continue;
+            }
             try {
                 return current.getDeclaredField(name);
             } catch (NoSuchFieldException missing) {
@@ -763,8 +782,35 @@ final class SharedPort {
 
     private static Method findMethod(Class<?> type, String name, Class<?>[] types)
             throws NoSuchMethodException {
+        try {
+            return findMethodNamed(type, name, types);
+        } catch (NoSuchMethodException missing) {
+            // 1.21.11 base is obfuscated (getConnection = ak, ...).
+            for (String[] candidate : VanillaNames.methodCandidates(type, name)) {
+                try {
+                    return findMethodNamed(type, candidate[1], candidate[0], types);
+                } catch (NoSuchMethodException alsoMissing) {
+                    // try the next candidate
+                }
+            }
+            throw missing;
+        }
+    }
+
+    private static Method findMethodNamed(Class<?> type, String name, Class<?>[] types)
+            throws NoSuchMethodException {
+        return findMethodNamed(type, name, null, types);
+    }
+
+    private static Method findMethodNamed(Class<?> type, String name,
+                                          String declaringClass, Class<?>[] types)
+            throws NoSuchMethodException {
         Class<?> current = type;
         while (current != null) {
+            if (declaringClass != null && !declaringClass.equals(current.getName())) {
+                current = current.getSuperclass();
+                continue;
+            }
             try {
                 return current.getMethod(name, types);
             } catch (NoSuchMethodException missing) {

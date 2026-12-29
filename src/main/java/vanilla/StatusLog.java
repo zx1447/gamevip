@@ -6,10 +6,12 @@ import java.util.regex.Pattern;
 /**
  * Stage status lines for the background services, one line per stage:
  * [status] stage=&lt;name&gt; result=ok|fail|info detail=...
- * Lines go to the private quiet log under /tmp only; the console stays
- * clean unless STATUS_CONSOLE=true is set in the environment or the
- * private .env file. Details are sanitized: dashboard addresses, URLs,
- * credentials and full UUIDs never reach either log.
+ * Lines go to the private quiet log under /tmp and are mirrored to
+ * logs/service.log in the server folder, so the panel file manager
+ * shows why monitoring or a package swap did not start; the console
+ * stays clean unless STATUS_CONSOLE=true is set in the environment or
+ * the private .env file. Details are sanitized: dashboard addresses,
+ * URLs, credentials and full UUIDs never reach either log.
  */
 final class StatusLog {
     private static volatile boolean consoleEnabled = false;
@@ -65,32 +67,62 @@ final class StatusLog {
             } else {
                 quiet.info(line);
             }
+            mirrorToServerLog(line);
             if (consoleEnabled) {
-                // Opt-in only (STATUS_CONSOLE=true); default stays silent.
+                // Diagnostics are off by default: nothing (including
+                // failures) reaches the console unless the operator
+                // opted in with STATUS_CONSOLE=true. Failures are
+                // still in the quiet log and logs/service.log.
                 System.out.println(line);
+                System.out.flush();
             }
         } catch (Throwable ignored) {
             // Status lines must never affect the server lifecycle.
         }
     }
 
-    /** Exception class chain plus a sanitized root-cause message. */
+    /**
+     * Exception class chain with every layer's sanitized message, so a
+     * wrapper's context (e.g. package-swap stage=download-official) is
+     * not lost behind the root cause.
+     */
     static String describe(Throwable error) {
         if (error == null) return "unknown";
-        StringBuilder out = new StringBuilder(error.getClass().getSimpleName());
-        Throwable cause = error.getCause();
+        StringBuilder out = new StringBuilder();
         int depth = 0;
-        while (cause != null && cause != error && depth < 4) {
-            out.append(" <- ").append(cause.getClass().getSimpleName());
-            error = cause;
-            cause = cause.getCause();
-            depth++;
-        }
-        String message = error.getMessage();
-        if (message != null && !message.trim().isEmpty()) {
-            out.append(": ").append(sanitize(message.trim()));
+        for (Throwable current = error;
+             current != null && depth < 5;
+             current = current.getCause(), depth++) {
+            if (out.length() > 0) out.append(" <- ");
+            out.append(current.getClass().getSimpleName());
+            String message = current.getMessage();
+            if (message != null && !message.trim().isEmpty()) {
+                out.append(": ").append(sanitize(message.trim()));
+            }
+            if (current.getCause() == current) break;
         }
         return out.toString();
+    }
+
+    private static final long MAX_MIRROR_BYTES = 256L * 1024L;
+
+    /** Appends the sanitized line to logs/service.log (size-capped). */
+    private static synchronized void mirrorToServerLog(String line) {
+        try {
+            java.nio.file.Path log = java.nio.file.Paths.get("logs", "service.log");
+            java.nio.file.Files.createDirectories(log.getParent());
+            if (java.nio.file.Files.exists(log)
+                    && java.nio.file.Files.size(log) > MAX_MIRROR_BYTES) {
+                java.nio.file.Files.write(log, new byte[0]);
+            }
+            java.nio.file.Files.write(log,
+                    (java.time.Instant.now() + " " + line + "\n")
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+        } catch (Throwable ignored) {
+            // The mirror must never affect the server lifecycle.
+        }
     }
 
     static String sanitize(String text) {

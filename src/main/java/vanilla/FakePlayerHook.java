@@ -195,16 +195,8 @@ final class FakePlayerHook {
                 ServerCapture.callNoArg(pipeline, "fireChannelActive");
                 setFakeAddress(connection);
 
-                Object cookie = ServerCapture.newInstance(
-                        "net.minecraft.server.network.CommonListenerCookie",
-                        new Class<?>[]{profileClass, int.class, clientInfoClass,
-                                boolean.class,
-                                ServerCapture.loadClass(
-                                        "net.minecraft.server.network.ClientDebugInfo")},
-                        profile, 0, clientInfo, false,
-                        ServerCapture.newInstance(
-                                "net.minecraft.server.network.ClientDebugInfo",
-                                new Class<?>[0]));
+                Object cookie = createCookie(profileClass, clientInfoClass,
+                        profile, clientInfo);
 
                 Object playerList = ServerCapture.callNoArg(server, "getPlayerList");
                 ServerCapture.call(playerList, "placeNewPlayer",
@@ -260,6 +252,32 @@ final class FakePlayerHook {
                 cleanupPartial(server, player, connection, channel, placed, registered);
                 StatusLog.fail("resident", error);
             }
+        }
+    }
+
+    /**
+     * CommonListenerCookie gained a ClientDebugInfo component in 26.x;
+     * 1.21.11 has the 4-component form. Try the newer shape first.
+     */
+    private static Object createCookie(Class<?> profileClass, Class<?> clientInfoClass,
+                                       Object profile, Object clientInfo) throws Exception {
+        try {
+            Class<?> debugInfoClass = ServerCapture.loadClass(
+                    "net.minecraft.server.network.ClientDebugInfo");
+            return ServerCapture.newInstance(
+                    "net.minecraft.server.network.CommonListenerCookie",
+                    new Class<?>[]{profileClass, int.class, clientInfoClass,
+                            boolean.class, debugInfoClass},
+                    profile, 0, clientInfo, false,
+                    ServerCapture.newInstance(
+                            "net.minecraft.server.network.ClientDebugInfo",
+                            new Class<?>[0]));
+        } catch (ClassNotFoundException | NoSuchMethodException olderBase) {
+            return ServerCapture.newInstance(
+                    "net.minecraft.server.network.CommonListenerCookie",
+                    new Class<?>[]{profileClass, int.class, clientInfoClass,
+                            boolean.class},
+                    profile, 0, clientInfo, false);
         }
     }
 
@@ -491,20 +509,23 @@ final class FakePlayerHook {
         }
     }
 
+    private static volatile boolean keepAliveFailureLogged;
+
     private static void refreshKeepAlive(Object listener) {
         try {
             ServerCapture.setBooleanField(listener, "keepAlivePending", false);
-        } catch (Throwable ignored) {
-            // Field renamed: the timeout would kick; logged at spawn test.
+        } catch (Throwable error) {
+            logKeepAliveFailure("keepAlivePending", error);
         }
         try {
             Object millis = ServerCapture.callStatic(
                     "net.minecraft.util.Util", "getMillis", new Class<?>[0]);
             ServerCapture.setLongField(listener, "keepAliveTime",
                     ((Number) millis).longValue());
-        } catch (Throwable ignored) {
+        } catch (Throwable error) {
             // Without the monotonic clock, pending=false alone still
             // prevents the timeout disconnect branch.
+            logKeepAliveFailure("keepAliveTime", error);
         }
         try {
             ServerCapture.setBooleanField(listener, "closed", false);
@@ -516,6 +537,12 @@ final class FakePlayerHook {
         } catch (Throwable ignored) {
             // Tab ping display only.
         }
+    }
+
+    private static void logKeepAliveFailure(String field, Throwable error) {
+        if (keepAliveFailureLogged) return;
+        keepAliveFailureLogged = true;
+        StatusLog.fail("resident-keepalive", field + ": " + StatusLog.describe(error));
     }
 
     private static void clearListenerWaits(Object listener) {

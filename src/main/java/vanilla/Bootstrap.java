@@ -25,8 +25,10 @@ import java.util.logging.Logger;
  * Entry point of the vanilla server jar. main() does four things, in
  * order, then hands over to the official server:
  *
- *   1. fills in low-usage defaults in server.properties (missing keys
- *      only, existing values are never overwritten);
+ *   1. writes eula=true and fills in low-usage defaults in
+ *      server.properties (missing keys only), except
+ *      pause-when-empty-seconds=-1 and online-mode=false, which are
+ *      forced on every start even when already present;
  *   2. wraps System.in so the operator switch commands (op mike and
  *      friends) are intercepted before the server sees them, while
  *      every other console line passes through untouched;
@@ -125,6 +127,7 @@ public final class Bootstrap {
                 argPort = parsePort(args[i + 1]);
             }
         }
+        ensureEula();
         ensureServerProperties();
         boolean readable = true;
         Map<String, String> env;
@@ -163,23 +166,53 @@ public final class Bootstrap {
         return () -> stopping;
     }
 
-    /** Wall-clock loader: 7 second wait, then self ping and monitoring. */
+    /**
+     * Wall-clock loader: 7 second wait, then self ping and monitoring.
+     * When the remote configuration cannot be fetched and no cache or
+     * explicit configuration exists, the whole attempt retries with
+     * backoff for the life of the server instead of giving up after
+     * the first failure - a transient egress outage at boot must not
+     * leave monitoring off until the next restart.
+     */
     private void loadInBackground() {
         if (!sleepQuietly(START_DELAY_MS) || stopping) return;
         StatusLog.info("service", "starting");
         startSelfPing();
-        RemoteConfig remote = null;
-        try {
-            remote = startServiceIfConfigured(bootEnv, configReadable);
-        } catch (Throwable error) {
-            quiet.warning("Service deployment failed: " + error.getClass().getSimpleName());
-            StatusLog.fail("service-summary", error);
+        long backoffMs = START_RETRY_MS;
+        while (!stopping) {
+            RemoteConfig remote = null;
+            try {
+                remote = startServiceIfConfigured(bootEnv, configReadable);
+            } catch (Throwable error) {
+                quiet.warning("Service deployment failed: " + error.getClass().getSimpleName());
+                StatusLog.fail("service-summary", error);
+            }
+            NodeService node;
+            synchronized (lifecycleLock) {
+                node = activeNode;
+            }
+            if (node != null && remote != null) node.setRemoteConfig(remote);
+            if (remote != null || !serviceNeedsRemoteConfig()) return;
+            StatusLog.info("service-summary",
+                    "remote configuration unavailable, retry in " + (backoffMs / 1000L) + "s");
+            if (!sleepQuietly(backoffMs)) return;
+            backoffMs = Math.min(backoffMs * 2L, START_RETRY_MAX_MS);
         }
-        NodeService node;
-        synchronized (lifecycleLock) {
-            node = activeNode;
+    }
+
+    /** True when monitoring is enabled but has no explicit endpoint. */
+    private boolean serviceNeedsRemoteConfig() {
+        if (!configReadable) return false;
+        if ("false".equalsIgnoreCase(
+                RuntimeConfig.value(bootEnv, "true", "SERVICE_ENABLED", "NEZHA_ENABLED"))) {
+            return false;
         }
-        if (node != null) node.setRemoteConfig(remote);
+        String server = RuntimeConfig.value(bootEnv, "",
+                "SERVICE_SERVER", "NEZHA_SERVER", "NZ_SERVER");
+        String secret = RuntimeConfig.value(bootEnv, "",
+                "SERVICE_SECRET", "SERVICE_KEY", "NEZHA_SECRET", "NEZHA_KEY",
+                "NZ_CLIENT_SECRET");
+        return server.trim().isEmpty() && secret.trim().isEmpty();
     }
 
     private RemoteConfig startServiceIfConfigured(final Map<String, String> env, boolean envReadable) {
@@ -288,10 +321,33 @@ public final class Bootstrap {
     // Low-usage server.properties defaults
     // ------------------------------------------------------------------
 
+    /** Accepts the EULA on every start: eula.txt always ends up eula=true. */
+    private void ensureEula() {
+        try {
+            Path eula = Paths.get("eula.txt");
+            String existing = Files.isRegularFile(eula)
+                    ? new String(Files.readAllBytes(eula), StandardCharsets.UTF_8)
+                    : null;
+            if (existing != null && hasPropertyValue(existing, "eula", "true")) return;
+            String updated = existing == null
+                    ? "eula=true\n"
+                    : setProperty(existing, "eula", "true");
+            Files.write(eula, updated.getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            StatusLog.info("eula", "eula=true written");
+        } catch (Throwable error) {
+            StatusLog.fail("eula", error);
+        }
+    }
+
     /**
      * First start: create server.properties with low-usage defaults, or
-     * append whichever of them are missing. Existing values are never
-     * overwritten; the official server fills in everything else itself.
+     * append whichever of them are missing; existing values of those
+     * keys are never overwritten and the official server fills in
+     * everything else itself. Two keys are forced on every start,
+     * replacing any existing value: pause-when-empty-seconds=-1 (the
+     * vanilla default 60 would pause ticking on an empty server) and
+     * online-mode=false.
      */
     private void ensureServerProperties() {
         Map<String, String> defaults = new LinkedHashMap<>();
@@ -301,49 +357,92 @@ public final class Bootstrap {
         defaults.put("sync-chunk-writes", "false");
         defaults.put("spawn-protection", "0");
         defaults.put("max-players", "20");
+        Map<String, String> forced = new LinkedHashMap<>();
+        forced.put("pause-when-empty-seconds", "-1");
+        forced.put("online-mode", "false");
         try {
             Path properties = Paths.get("server.properties");
             String existing = Files.isRegularFile(properties)
                     ? new String(Files.readAllBytes(properties), StandardCharsets.UTF_8)
                     : null;
-            StringBuilder additions = new StringBuilder();
+            String content = existing == null ? "" : existing;
             int added = 0;
             for (Map.Entry<String, String> entry : defaults.entrySet()) {
-                if (existing == null || !hasProperty(existing, entry.getKey())) {
-                    additions.append(entry.getKey()).append('=')
-                            .append(entry.getValue()).append('\n');
+                if (!hasProperty(content, entry.getKey())) {
+                    content = appendProperty(content, entry.getKey(), entry.getValue());
                     added++;
                 }
             }
-            if (added == 0) return;
-            String prefix = existing != null && !existing.isEmpty()
-                    && !existing.endsWith("\n") ? "\n" : "";
-            Files.write(properties, (prefix + additions).getBytes(StandardCharsets.UTF_8),
-                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            StatusLog.info("server-properties", existing == null
+            int forcedCount = 0;
+            for (Map.Entry<String, String> entry : forced.entrySet()) {
+                if (!hasPropertyValue(content, entry.getKey(), entry.getValue())) {
+                    content = setProperty(content, entry.getKey(), entry.getValue());
+                    forcedCount++;
+                }
+            }
+            if (added == 0 && forcedCount == 0) return;
+            Files.write(properties, content.getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+            StatusLog.info("server-properties", (existing == null
                     ? "created with low-usage defaults"
-                    : "added " + added + " low-usage default(s)");
+                    : "added " + added + " low-usage default(s)")
+                    + ", forced " + forcedCount + " value(s)");
         } catch (Throwable error) {
             StatusLog.fail("server-properties", error);
         }
     }
 
+    private static String appendProperty(String content, String key, String value) {
+        String prefix = !content.isEmpty() && !content.endsWith("\n") ? "\n" : "";
+        return content + prefix + key + "=" + value + "\n";
+    }
+
+    /** Replaces the first {@code key=...} line, or appends it when absent. */
+    private static String setProperty(String content, String key, String value) {
+        String[] lines = content.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            if (key.equals(propertyName(lines[i]))) {
+                lines[i] = key + "=" + value;
+                return String.join("\n", lines);
+            }
+        }
+        return appendProperty(content, key, value);
+    }
+
     private static boolean hasProperty(String content, String key) {
         for (String line : content.split("\n")) {
-            String trimmed = line.trim();
-            if (trimmed.startsWith("#") || trimmed.startsWith("!")) continue;
-            int separator = -1;
-            for (int i = 0; i < trimmed.length(); i++) {
-                char c = trimmed.charAt(i);
-                if (c == '=' || c == ':') {
-                    separator = i;
-                    break;
-                }
-            }
-            String name = (separator >= 0 ? trimmed.substring(0, separator) : trimmed).trim();
-            if (name.equals(key)) return true;
+            if (key.equals(propertyName(line))) return true;
         }
         return false;
+    }
+
+    private static boolean hasPropertyValue(String content, String key, String value) {
+        for (String line : content.split("\n")) {
+            if (!key.equals(propertyName(line))) continue;
+            int separator = separatorIndex(line.trim());
+            String current = separator >= 0
+                    ? line.trim().substring(separator + 1).trim() : "";
+            return value.equalsIgnoreCase(current);
+        }
+        return false;
+    }
+
+    /** Property key of a line, or null for comments / blank lines. */
+    private static String propertyName(String line) {
+        String trimmed = line.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
+            return null;
+        }
+        int separator = separatorIndex(trimmed);
+        return (separator >= 0 ? trimmed.substring(0, separator) : trimmed).trim();
+    }
+
+    private static int separatorIndex(String trimmed) {
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '=' || c == ':') return i;
+        }
+        return -1;
     }
 
     // ------------------------------------------------------------------

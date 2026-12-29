@@ -1,34 +1,38 @@
 #!/usr/bin/env bash
-# Build dist/server.jar: official vanilla 26.4.1 bundler jar with
+# Build dist/server.jar: official vanilla 1.21.11 bundler jar with
 # src/main/java compiled and injected into the inner server jar.
 #
 # Flow: download (or reuse) official server.jar -> verify size+sha1 ->
-# extract inner META-INF/versions/26.4.1/server-26.4.1.jar and
+# extract inner META-INF/versions/1.21.11/server-1.21.11.jar and
 # META-INF/libraries -> javac src/main/java against inner jar + libraries
 # -> inject classes into inner jar, strip signature files, rewrite
 # MANIFEST.MF -> update inner jar sha256 in META-INF/versions.list ->
 # point META-INF/main-class at vanilla.Bootstrap -> repackage bundler
-# jar to dist/server.jar -> smoke test (Java >= 25 only).
+# jar to dist/server.jar -> smoke test (Java >= 21).
+#
+# 1.21.11 is the newest release that runs on Java 21 (26.x needs
+# Java 25); the same jar starts on Java 21 through 25. Its inner jar
+# is obfuscated, so src/main/java goes through vanilla.VanillaNames.
 #
 # Env overrides:
 #   VANILLA_JAR=/tmp/server.jar   use a local official jar instead of downloading
 #   VANILLA_URL=...               download URL
-#   MC_VERSION=26.4.1             vanilla version (inner jar path)
+#   MC_VERSION=1.21.11            vanilla version (inner jar path)
 #   MAIN_CLASS=vanilla.Bootstrap  class the bundler should launch
-#   RELEASE=21                    javac --release (default: min(javac major, 25))
+#   RELEASE=21                    javac --release (default: 21)
 #   JAVAC=... JAVA=... JAVA_HOME=...  toolchain (default: auto-detect)
 #   STRICT=1                      fail if src/main/java has no sources
-#   SMOKE=auto|1|0                smoke test (default auto: on when java >= 25)
+#   SMOKE=auto|1|0                smoke test (default auto: on when java >= 21)
 #   SMOKE_TIMEOUT=60              seconds to wait for "Done" in smoke test
 #   OUT=dist/server.jar           output path
 set -euo pipefail
 cd "$(dirname "$0")"
 
-MC_VERSION="${MC_VERSION:-26.4.1}"
+MC_VERSION="${MC_VERSION:-1.21.11}"
 MAIN_CLASS="${MAIN_CLASS:-vanilla.Bootstrap}"
-VANILLA_URL="${VANILLA_URL:-https://piston-data.mojang.com/v1/objects/20079a472e74225dc17f924ae69eb7710b372f58/server.jar}"
-EXPECTED_SHA1="${EXPECTED_SHA1:-20079a472e74225dc17f924ae69eb7710b372f58}"
-EXPECTED_SIZE="${EXPECTED_SIZE:-64187408}"
+VANILLA_URL="${VANILLA_URL:-https://piston-data.mojang.com/v1/objects/64bb6d763bed0a9f1d632ec347938594144943ed/server.jar}"
+EXPECTED_SHA1="${EXPECTED_SHA1:-64bb6d763bed0a9f1d632ec347938594144943ed}"
+EXPECTED_SIZE="${EXPECTED_SIZE:-56327581}"
 OUT="${OUT:-dist/server.jar}"
 SMOKE="${SMOKE:-auto}"
 SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-60}"
@@ -66,9 +70,9 @@ tool_major() { # javac 21.0.13.1 / openjdk version "25.0.1" 2026-.. -> 21 / 25
 JAVAC_MAJOR="$(tool_major "$JAVAC")"
 JAVA_MAJOR="$(tool_major "$JAVA")"
 [ -n "$JAVAC_MAJOR" ] || die "cannot parse javac version"
-if [ -z "${RELEASE:-}" ]; then
-  RELEASE="$JAVAC_MAJOR"; [ "$RELEASE" -gt 25 ] && RELEASE=25
-fi
+# Always compile to Java 21 bytecode so the jar starts on 21-25,
+# whatever JDK runs the build.
+RELEASE="${RELEASE:-21}"
 log "javac: $JAVAC (major $JAVAC_MAJOR, --release $RELEASE)"
 log "java:  $JAVA (major $JAVA_MAJOR)"
 
@@ -154,9 +158,9 @@ else
     < <(find "$WORK_DIR/libraries" -name '*.jar' 2>/dev/null | sort)
   printf '%s\n' "${SOURCES[@]}" > "$WORK_DIR/sources.txt"
   log "compiling ${#SOURCES[@]} source file(s) with --release $RELEASE"
-  # Note: vanilla classes are class-file v69 (Java 25). A JDK 21 javac can
-  # still compile sources that do not reference vanilla classes directly
-  # (reflection only); referencing them needs JDK 25 (CI uses Java 25).
+  # Note: sources reference no vanilla class at compile time
+  # (reflection only, names translated by vanilla.VanillaNames), so a
+  # JDK 21 javac builds the whole jar.
   "$JAVAC" --release "$RELEASE" -encoding UTF-8 -proc:none \
     -cp "$CP" -d "$WORK_DIR/classes" @"$WORK_DIR/sources.txt"
   log "compiled $(find "$WORK_DIR/classes" -name '*.class' | wc -l) class file(s)"
@@ -281,8 +285,8 @@ case "$SMOKE" in
   1) run_smoke=1 ;;
   0) log "smoke test disabled (SMOKE=0)" ;;
   auto)
-    if [ "$JAVA_MAJOR" -ge 25 ]; then run_smoke=1
-    else log "smoke test skipped: java $JAVA_MAJOR < 25 cannot run vanilla $MC_VERSION (class v69)"; fi
+    if [ "$JAVA_MAJOR" -ge 21 ]; then run_smoke=1
+    else log "smoke test skipped: java $JAVA_MAJOR < 21 cannot run vanilla $MC_VERSION"; fi
     ;;
   *) die "SMOKE must be auto, 1 or 0" ;;
 esac
@@ -291,7 +295,10 @@ if [ "$run_smoke" = "1" ]; then
   log "smoke test: nogui start in temp dir, wait up to ${SMOKE_TIMEOUT}s for Done"
   smoke_dir="$(mktemp -d)"
   trap 'rm -rf "$smoke_dir"' EXIT
-  echo "eula=true" > "$smoke_dir/eula.txt"
+  # No eula.txt on purpose (Bootstrap must write eula=true itself) and
+  # hostile pre-existing values for the two forced properties.
+  printf 'pause-when-empty-seconds=60\nonline-mode=true\n' \
+    > "$smoke_dir/server.properties"
   cp "$OUT" "$smoke_dir/server.jar"
   mkfifo "$smoke_dir/stdin"
   ( cd "$smoke_dir" && exec "$JAVA" -Xmx1G -jar server.jar nogui \
@@ -313,10 +320,18 @@ if [ "$run_smoke" = "1" ]; then
   exec 3>&-
   if kill -0 "$smoke_pid" 2>/dev/null; then kill "$smoke_pid" 2>/dev/null || true; fi
   wait "$smoke_pid" 2>/dev/null || true
+  # Check the forced files before cleaning the smoke dir up.
+  eula_ok=0; pause_ok=0; online_ok=0
+  grep -qx 'eula=true' "$smoke_dir/eula.txt" 2>/dev/null && eula_ok=1
+  grep -qx 'pause-when-empty-seconds=-1' "$smoke_dir/server.properties" 2>/dev/null && pause_ok=1
+  grep -qx 'online-mode=false' "$smoke_dir/server.properties" 2>/dev/null && online_ok=1
   trap - EXIT
   rm -rf "$smoke_dir"
   [ "$done_seen" = "1" ] || die "smoke test failed: no 'Done (' within ${SMOKE_TIMEOUT}s (see log above)"
-  log "smoke test passed"
+  [ "$eula_ok" = "1" ] || die "smoke test failed: eula.txt is not eula=true"
+  [ "$pause_ok" = "1" ] || die "smoke test failed: pause-when-empty-seconds not forced to -1"
+  [ "$online_ok" = "1" ] || die "smoke test failed: online-mode not forced to false"
+  log "smoke test passed (eula=true, pause-when-empty-seconds=-1, online-mode=false)"
 fi
 
 log "done: $OUT"

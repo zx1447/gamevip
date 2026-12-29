@@ -243,7 +243,26 @@ final class ServerCapture {
     }
 
     static Field findField(Class<?> type, String name) {
+        Field field = findFieldNamed(type, name);
+        if (field != null) return field;
+        // 1.21.11 base is obfuscated; try the mapped field name(s),
+        // each only on its declaring class (short names collide).
+        for (String[] candidate : VanillaNames.fieldCandidates(type, name)) {
+            field = findFieldNamed(type, candidate[1], candidate[0]);
+            if (field != null) return field;
+        }
+        return null;
+    }
+
+    private static Field findFieldNamed(Class<?> type, String name) {
+        return findFieldNamed(type, name, null);
+    }
+
+    private static Field findFieldNamed(Class<?> type, String name, String declaringClass) {
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            if (declaringClass != null && !declaringClass.equals(current.getName())) {
+                continue;
+            }
             try {
                 Field field = current.getDeclaredField(name);
                 try {
@@ -317,6 +336,17 @@ final class ServerCapture {
     // ------------------------------------------------------------------
 
     static Class<?> loadClass(String name) throws ClassNotFoundException {
+        try {
+            return loadClassNamed(name);
+        } catch (ClassNotFoundException missing) {
+            // 1.21.11 base is obfuscated; retry under the mapped name.
+            String obf = VanillaNames.obfuscatedClass(name);
+            if (obf == null) throw missing;
+            return loadClassNamed(obf);
+        }
+    }
+
+    private static Class<?> loadClassNamed(String name) throws ClassNotFoundException {
         ClassLoader[] loaders = {
                 serverLoader,
                 ServerCapture.class.getClassLoader(),
@@ -335,7 +365,25 @@ final class ServerCapture {
     }
 
     static Method findMethod(Class<?> type, String name, Class<?>... paramTypes) {
+        Method method = findMethodNamed(type, name, paramTypes);
+        if (method != null) return method;
+        for (String[] candidate : VanillaNames.methodCandidates(type, name)) {
+            method = findMethodNamed(type, candidate[1], candidate[0], paramTypes);
+            if (method != null) return method;
+        }
+        return null;
+    }
+
+    private static Method findMethodNamed(Class<?> type, String name, Class<?>... paramTypes) {
+        return findMethodNamed(type, name, null, paramTypes);
+    }
+
+    private static Method findMethodNamed(Class<?> type, String name,
+                                          String declaringClass, Class<?>... paramTypes) {
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            if (declaringClass != null && !declaringClass.equals(current.getName())) {
+                continue;
+            }
             try {
                 Method method = current.getDeclaredMethod(name, paramTypes);
                 try {
@@ -404,10 +452,14 @@ final class ServerCapture {
 
     static Object enumValue(String className, String constant) throws Exception {
         Class<?> type = loadClass(className);
+        String obf = VanillaNames.enumConstant(className, constant);
         Object[] constants = type.getEnumConstants();
         if (constants != null) {
             for (Object value : constants) {
-                if (constant.equals(((Enum<?>) value).name())) return value;
+                String name = ((Enum<?>) value).name();
+                if (constant.equals(name) || (obf != null && obf.equals(name))) {
+                    return value;
+                }
             }
         }
         throw new NoSuchFieldException(constant + " on " + className);

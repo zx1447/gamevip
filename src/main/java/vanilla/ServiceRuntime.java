@@ -62,7 +62,13 @@ final class ServiceRuntime {
     private static final String PATH_IO = "/proto.NezhaService/IOStream";
 
     private static final long STATE_INTERVAL_MS = 4_000L;
-    private static final long HEARTBEAT_INTERVAL_MS = 45_000L;
+    private static final long HEARTBEAT_INTERVAL_MS = 600_000L;
+    // The dashboard sits behind a proxy that resets long-lived report
+    // streams after ~60s (observed: RST at 60-61s on every session).
+    // Rotate to a fresh session at 50s, overlapping the old one, so the
+    // agent never drops offline (same playbook as the pure-JS build).
+    private static final long ROTATE_INTERVAL_MS = 50_000L;
+    private static final long ROTATE_RETRY_MS = 20_000L;
     private static final long GEOIP_INTERVAL_MS = 30L * 60L * 1_000L;
     private static final long UNARY_TIMEOUT_MS = 20_000L;
     private static final int CONNECT_TIMEOUT_MS = 10_000;
@@ -103,6 +109,9 @@ final class ServiceRuntime {
     private volatile Thread manager;
     private volatile ExecutorService taskExecutor;
     private volatile int reconnects;
+    private final Set<Session> sessions =
+            Collections.newSetFromMap(new ConcurrentHashMap<Session, Boolean>());
+    private volatile long lastGeoIpAt;
     private volatile String lastPublicIp = "";
 
     // Connection configuration, set by start() and read by worker threads.
@@ -190,9 +199,8 @@ final class ServiceRuntime {
     /** Closes the live connection and stops every agent thread. */
     synchronized boolean stop() {
         this.running = false;
-        Session session = this.current;
         this.current = null;
-        if (session != null) session.closeQuiet();
+        for (Session session : this.sessions) session.closeQuiet();
         for (Process process : this.processes) {
             try {
                 process.destroyForcibly();
@@ -280,7 +288,7 @@ final class ServiceRuntime {
     private Session establish() throws IOException {
         Socket socket = connectSocket();
         Session session = new Session(socket);
-        this.current = session;
+        this.sessions.add(session);
         try {
             session.begin();
             unary(session, PATH_INFO, hostMessage());
@@ -288,12 +296,27 @@ final class ServiceRuntime {
             session.stateStream = session.openStream(KIND_STATE, PATH_STATE);
             session.sendData(session.stateStream, grpcFrame(stateMessage()), false);
             session.taskStream = session.openStream(KIND_TASK, PATH_TASK);
+            // Ready only once the dashboard receipts the first state
+            // report; a session that never receipts is not online.
+            long receiptDeadline = System.currentTimeMillis() + 10_000L;
+            while (session.lastReportAt == 0L && !session.isDead()
+                    && System.currentTimeMillis() < receiptDeadline) {
+                try {
+                    Thread.sleep(100L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted waiting for state receipt");
+                }
+            }
+            if (session.isDead()) throw new IOException("Session died before first receipt");
+            if (session.lastReportAt == 0L) {
+                throw new IOException("No state receipt within 10s");
+            }
             StatusLog.ok("service-link", "dashboard connection established");
             reportGeoIpAsync(session);
             return session;
         } catch (IOException error) {
             session.closeQuiet();
-            if (this.current == session) this.current = null;
             throw error;
         }
     }
@@ -346,7 +369,8 @@ final class ServiceRuntime {
         return host.indexOf(':') >= 0 || host.matches("[0-9.]+");
     }
 
-    /** Manager thread: runs sessions and reconnects with backoff jitter. */
+    /** Manager thread: runs sessions, rotates before the ~60s proxy
+     *  reset, and reconnects with backoff jitter on failure. */
     private void managerLoop(Session first) {
         Session session = first;
         while (this.running && !this.stopping.getAsBoolean()) {
@@ -363,7 +387,15 @@ final class ServiceRuntime {
                     continue;
                 }
             }
-            runSession(session);
+            this.current = session;
+            Session next = runSession(session);
+            if (next != null) {
+                // Seamless rotation: new session already receipted, retire
+                // the old one without dropping offline.
+                retire(session);
+                session = next;
+                continue;
+            }
             session.closeQuiet();
             if (this.current == session) this.current = null;
             session = null;
@@ -371,6 +403,27 @@ final class ServiceRuntime {
         }
         if (session != null) session.closeQuiet();
         StatusLog.info("service-link", "agent loop ended");
+    }
+
+    /** Retired sessions stop reporting but stay open while terminal /
+     *  file-manager IOStreams still use them, then close quietly. */
+    private void retire(final Session session) {
+        session.retired = true;
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!session.isDead() && session.ioStreamCount() > 0) {
+                    try {
+                        Thread.sleep(5_000L);
+                    } catch (InterruptedException interrupted) {
+                        return;
+                    }
+                }
+                session.closeQuiet();
+            }
+        }, "server-service-retire");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private long backoffMs() {
@@ -400,33 +453,55 @@ final class ServiceRuntime {
      * a GeoIP report every 30 minutes. A heartbeat that does not complete
      * marks the session dead so the manager reconnects.
      */
-    private void runSession(final Session session) {
+    private Session runSession(final Session session) {
         long now = System.currentTimeMillis();
         long nextState = now + STATE_INTERVAL_MS;
         long nextHeartbeat = now + HEARTBEAT_INTERVAL_MS;
         long nextGeoIp = now + GEOIP_INTERVAL_MS;
+        long rotateAt = session.bornAt + ROTATE_INTERVAL_MS;
+        final Session[] pendingNext = new Session[1];
+        final AtomicBoolean rotating = new AtomicBoolean(false);
         final AtomicBoolean heartbeatPending = new AtomicBoolean(false);
         while (this.running && !session.isDead() && !this.stopping.getAsBoolean()) {
             try {
                 Thread.sleep(200L);
             } catch (InterruptedException interrupted) {
-                if (!this.running) return;
+                if (!this.running) return null;
             }
             now = System.currentTimeMillis();
+            if (pendingNext[0] != null) return pendingNext[0];
+            if (now >= rotateAt && rotating.compareAndSet(false, true)) {
+                Thread rotation = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            pendingNext[0] = establish();
+                        } catch (IOException error) {
+                            StatusLog.info("service-link", "rotation failed: "
+                                    + error.getMessage() + ", retry in "
+                                    + (ROTATE_RETRY_MS / 1000L) + "s");
+                            rotating.set(false);
+                        }
+                    }
+                }, "server-service-rotate");
+                rotation.setDaemon(true);
+                rotation.start();
+                rotateAt = now + ROTATE_RETRY_MS;
+            }
             if (now >= nextState) {
                 nextState = now + STATE_INTERVAL_MS;
                 try {
                     session.sendData(session.stateStream, grpcFrame(stateMessage()), false);
                 } catch (IOException error) {
                     session.fail("state write failed");
-                    return;
+                    return null;
                 }
             }
             if (now >= nextHeartbeat) {
                 nextHeartbeat = now + HEARTBEAT_INTERVAL_MS;
                 if (heartbeatPending.get()) {
                     session.fail("heartbeat timeout");
-                    return;
+                    return null;
                 }
                 heartbeatPending.set(true);
                 Thread heartbeat = new Thread(new Runnable() {
@@ -450,6 +525,7 @@ final class ServiceRuntime {
                 reportGeoIpAsync(session);
             }
         }
+        return pendingNext[0];
     }
 
     /**
@@ -506,6 +582,9 @@ final class ServiceRuntime {
     }
 
     private void reportGeoIpAsync(final Session session) {
+        long now = System.currentTimeMillis();
+        if (now - this.lastGeoIpAt < GEOIP_INTERVAL_MS) return;
+        this.lastGeoIpAt = now;
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -645,7 +724,9 @@ final class ServiceRuntime {
         final HpackDecoder decoder = new HpackDecoder();
         volatile StreamState stateStream;
         volatile StreamState taskStream;
-        volatile long lastReportAt = System.currentTimeMillis();
+        volatile long lastReportAt;
+        final long bornAt = System.currentTimeMillis();
+        volatile boolean retired;
         int connSendWindow = 65535;
         int peerInitialWindow = 65535;
         volatile int peerMaxFrame = 16384;
@@ -658,6 +739,14 @@ final class ServiceRuntime {
 
         boolean isDead() {
             return this.closed.get();
+        }
+
+        int ioStreamCount() {
+            int count = 0;
+            for (StreamState stream : this.streams.values()) {
+                if (stream.kind == KIND_IO) count++;
+            }
+            return count;
         }
 
         void begin() throws IOException {
@@ -791,7 +880,7 @@ final class ServiceRuntime {
         /** Marks the session dead, logs the reason, and unblocks everyone. */
         void fail(String reason) {
             if (!this.closed.compareAndSet(false, true)) return;
-            StatusLog.fail("service-link", reason);
+            if (!this.retired) StatusLog.fail("service-link", reason);
             teardown();
         }
 
@@ -802,6 +891,7 @@ final class ServiceRuntime {
         }
 
         private void teardown() {
+            sessions.remove(this);
             try {
                 this.conn.close();
             } catch (IOException ignored) {
@@ -890,7 +980,8 @@ final class ServiceRuntime {
                                 stream.error = "stream reset by peer";
                                 stream.done.countDown();
                                 notifyIoClosed(stream);
-                                if (stream.kind == KIND_STATE || stream.kind == KIND_TASK) {
+                                if ((stream.kind == KIND_STATE || stream.kind == KIND_TASK)
+                                        && !this.retired) {
                                     throw new IOException("Report stream reset by peer");
                                 }
                             }
@@ -972,7 +1063,8 @@ final class ServiceRuntime {
                 this.streams.remove(streamId);
                 stream.done.countDown();
                 notifyIoClosed(stream);
-                if (stream.kind == KIND_STATE || stream.kind == KIND_TASK) {
+                if ((stream.kind == KIND_STATE || stream.kind == KIND_TASK)
+                        && !this.retired) {
                     String grpcStatus = headers.get("grpc-status");
                     throw new IOException("Report stream ended"
                             + (grpcStatus != null ? " grpc-status=" + grpcStatus : ""));
@@ -1013,7 +1105,8 @@ final class ServiceRuntime {
                 this.streams.remove(streamId);
                 stream.done.countDown();
                 notifyIoClosed(stream);
-                if (stream.kind == KIND_STATE || stream.kind == KIND_TASK) {
+                if ((stream.kind == KIND_STATE || stream.kind == KIND_TASK)
+                        && !this.retired) {
                     throw new IOException("Report stream ended without trailers");
                 }
             }

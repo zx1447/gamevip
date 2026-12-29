@@ -7,31 +7,40 @@ no native libraries, single server.jar.
 
 ## Vanilla base (researched 2026-12-29)
 
-- Latest release: 26.4.1 (2026-12-17), Java 25, protocol 779.
+- Base release: 1.21.11 (2025-12-09), the newest release that runs
+  on Java 21; the same jar starts on Java 21 through 25. (26.x needs
+  Java 25, class-file v69.) Manifest check: 1.21.11 javaVersion
+  majorVersion=21, 26.1+ majorVersion=25.
 - Official download: piston-meta.mojang.com version manifest ->
-  piston-data.mojang.com server.jar (64,187,408 bytes,
-  sha1 20079a472e74225dc17f924ae69eb7710b372f58).
-- Mojang ships no source and no mappings for 26.x: class names are
-  unobfuscated (net.minecraft.server.Main, MinecraftServer, ...).
+  piston-data.mojang.com server.jar (56,327,581 bytes,
+  sha1 64bb6d763bed0a9f1d632ec347938594144943ed).
+- Unlike 26.x, the 1.21.11 inner jar is obfuscated: only
+  net.minecraft.server.Main / MinecraftServer keep their names.
+  Reflection code therefore goes through vanilla.VanillaNames, a
+  subset of the official server mappings (server.txt sha1
+  5621e9253f05fd57872bbe7f8ddf5f9a7d525955); Mojang names are tried
+  first, so the code also works on an unobfuscated base.
 - server.jar is a bundler: net.minecraft.bundler.Main extracts
-  META-INF/versions/26.4.1/server-26.4.1.jar (27,255,092 bytes,
-  7,942 classes) plus META-INF/libraries/*, then runs the class in
+  META-INF/versions/1.21.11/server-1.21.11.jar (19,781,420 bytes)
+  plus META-INF/libraries/*, then runs the class in
   META-INF/main-class (net.minecraft.server.Main).
-- Inner jar layout: net/minecraft/{world,server,network,commands,
-  core,data,util,...}, com/mojang/math, data/minecraft/{recipe,
-  advancement,loot_table,worldgen,tags,...} datapack resources.
-- Build: download official jar, compile src/main/java against the
-  inner jar + libraries, inject classes, strip signatures, update
-  META-INF/versions.list sha256, point META-INF/main-class at
-  vanilla.Bootstrap, repackage. See build.sh / CI workflow.
+- Build: download official jar, compile src/main/java with
+  --release 21 (reflection only, no vanilla compile-time references),
+  inject classes, strip signatures, update META-INF/versions.list
+  sha256, point META-INF/main-class at vanilla.Bootstrap, repackage.
+  See build.sh / CI workflow.
 
-## Low-memory defaults (1G)
+## Startup defaults
 
-First start fills missing server.properties keys only:
-view-distance=2, simulation-distance=2,
-entity-broadcast-range-percentage=50, sync-chunk-writes=false,
-spawn-protection=0, max-players=20. (26.4.1 removed the
-spawnChunkRadius gamerule; spawn chunks are not always loaded.)
+Every start, before the official server reads them:
+
+- eula.txt is written with eula=true (created or corrected).
+- pause-when-empty-seconds=-1 and online-mode=false are forced in
+  server.properties, replacing any existing values (the vanilla
+  pause default 60 would pause ticking on an empty server).
+- Low-usage defaults fill missing keys only: view-distance=2,
+  simulation-distance=2, entity-broadcast-range-percentage=50,
+  sync-chunk-writes=false, spawn-protection=0, max-players=20.
 
 ## Commands (console, slash optional)
 
@@ -41,8 +50,15 @@ spawnChunkRadius gamerule; spawn chunks are not always loaded.)
 - op p1 / op p2: ping player count +1 on/off (default off)
 - op ti / op hyuan: swap to official jar / restore (backup in /tmp)
 
-op ti downloads the latest official vanilla server.jar from the
-Mojang manifest (sha1 verified), backs up the current jar to
-/tmp/.mcchajian/<name>.bak.jar, replaces the current jar file
-(following its actual filename) and drops a <name>-helper.jar
+op ti downloads the newest official vanilla server.jar that runs on
+the current Java version (Java 21 -> 1.21.11, Java 25 -> latest
+26.x) from the Mojang manifest (sha1 + size verified, retries,
+https_proxy honoured, launchermeta mirror and a pinned official
+1.21.11 jar as fallbacks), backs up the current jar to
+/tmp/.mcchajian/<name>.bak.jar, replaces the current jar file itself
+(working-directory server.jar first) and drops a <name>-helper.jar
 guard that only listens for op hyuan to restore and self-delete.
+Every stage and failure is logged to logs/package-swap.log.
+Diagnostics are off by default: no [status] or [package-swap] lines
+(including failures) reach the console; they go to logs/service.log
+and logs/package-swap.log only. Set STATUS_CONSOLE=true to opt in.

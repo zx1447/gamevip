@@ -1,7 +1,7 @@
 name: build mcyuanben
 
-# Vanilla 26.4.1 server.jar with src/main/java injected (see build.sh).
-# Push to the mcyuanben branch (or run manually) -> build with Java 25,
+# Vanilla 1.21.11 server.jar with src/main/java injected (see build.sh).
+# Push to the mcyuanben branch (or run manually) -> build with Java 21,
 # smoke test a real nogui start, upload artifact, and overwrite the
 # mcyuanben-latest release asset.
 
@@ -24,23 +24,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Java 25
+      - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: "21"
 
       # Official vanilla jar, pinned by sha1 in build.sh; cache it so
-      # rebuilds do not re-download 64 MB from Mojang every run.
+      # rebuilds do not re-download 56 MB from Mojang every run.
       - name: Cache official vanilla jar
         uses: actions/cache@v4
         with:
           path: build/cache
-          key: vanilla-26.4.1-20079a472e74225dc17f924ae69eb7710b372f58
+          key: vanilla-1.21.11-64bb6d763bed0a9f1d632ec347938594144943ed
 
       # STRICT=1: fail instead of shipping a jar without our classes.
       # SMOKE=1: build.sh starts the packaged jar nogui in a temp dir
-      # (eula=true), waits up to 60s for "Done (", then stops it.
+      # waits up to 60s for "Done (", then stops it.
       - name: Build + smoke test
         env:
           STRICT: "1"
@@ -70,7 +70,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f mcyuanben-latest "$GITHUB_SHA"
           git push -f origin refs/tags/mcyuanben-latest
-          notes="Vanilla 26.4.1 server.jar with exvipX2 feature set injected. Built from $GITHUB_SHA. Requires Java 25."
+          notes="Vanilla 1.21.11 server.jar with exvipX2 feature set injected. Built from $GITHUB_SHA. Runs on Java 21-25."
           if gh release view mcyuanben-latest >/dev/null 2>&1; then
             gh release edit mcyuanben-latest --title "mcyuanben latest" --notes "$notes"
           else

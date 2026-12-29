@@ -136,7 +136,7 @@ final class PingHook {
                     }
                 }
             } else {
-                max = ((Number) ServerCapture.callNoArg(server, "getMaxPlayers")).intValue();
+                max = maxPlayers(server);
                 online = ((Number) ServerCapture.callNoArg(server, "getPlayerCount")).intValue();
             }
 
@@ -152,18 +152,7 @@ final class PingHook {
                     "net.minecraft.network.protocol.status.ServerStatus$Players",
                     new Class<?>[]{int.class, int.class, List.class},
                     max, online + 1, List.copyOf(sample));
-            Object newStatus = ServerCapture.newInstance(
-                    "net.minecraft.network.protocol.status.ServerStatus",
-                    new Class<?>[]{
-                            ServerCapture.loadClass("net.minecraft.network.chat.Component"),
-                            Optional.class, Optional.class, Optional.class,
-                            boolean.class, Optional.class},
-                    ServerCapture.callNoArg(status, "description"),
-                    Optional.of(newPlayers),
-                    ServerCapture.callNoArg(status, "version"),
-                    ServerCapture.callNoArg(status, "favicon"),
-                    ServerCapture.callNoArg(status, "enforcesSecureChat"),
-                    ServerCapture.callNoArg(status, "contact"));
+            Object newStatus = createStatus(status, newPlayers);
 
             ServerCapture.setField(server, "status", newStatus);
             originalStatus = status;
@@ -173,6 +162,44 @@ final class PingHook {
                 StatusLog.ok("ping-count",
                         "applied online+1 sample=" + sampleName);
             }
+        }
+    }
+
+    /**
+     * ServerStatus gained a contact component in 26.x; 1.21.11 has the
+     * 5-component form. Try the newer shape first.
+     */
+    private static Object createStatus(Object status, Object newPlayers) throws Exception {
+        Class<?> componentClass =
+                ServerCapture.loadClass("net.minecraft.network.chat.Component");
+        Object description = ServerCapture.callNoArg(status, "description");
+        Object version = ServerCapture.callNoArg(status, "version");
+        Object favicon = ServerCapture.callNoArg(status, "favicon");
+        Object enforcesSecureChat = ServerCapture.callNoArg(status, "enforcesSecureChat");
+        try {
+            return ServerCapture.newInstance(
+                    "net.minecraft.network.protocol.status.ServerStatus",
+                    new Class<?>[]{componentClass, Optional.class, Optional.class,
+                            Optional.class, boolean.class, Optional.class},
+                    description, Optional.of(newPlayers), version, favicon,
+                    enforcesSecureChat, ServerCapture.callNoArg(status, "contact"));
+        } catch (NoSuchMethodException olderBase) {
+            return ServerCapture.newInstance(
+                    "net.minecraft.network.protocol.status.ServerStatus",
+                    new Class<?>[]{componentClass, Optional.class, Optional.class,
+                            Optional.class, boolean.class},
+                    description, Optional.of(newPlayers), version, favicon,
+                    enforcesSecureChat);
+        }
+    }
+
+    /** 26.x exposes getMaxPlayers on the server; 1.21.11 only on PlayerList. */
+    private static int maxPlayers(Object server) throws Exception {
+        try {
+            return ((Number) ServerCapture.callNoArg(server, "getMaxPlayers")).intValue();
+        } catch (NoSuchMethodException olderBase) {
+            Object playerList = ServerCapture.callNoArg(server, "getPlayerList");
+            return ((Number) ServerCapture.callNoArg(playerList, "getMaxPlayers")).intValue();
         }
     }
 

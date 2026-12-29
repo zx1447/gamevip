@@ -19,7 +19,7 @@ final class ServiceIdentity {
             "https://api.ipify.org",
             "https://ipv4.icanhazip.com",
             "https://checkip.amazonaws.com");
-    private static final int HTTP_TIMEOUT_MS = 3_000;
+    private static final int HTTP_TIMEOUT_MS = 5_000;
     private static final int MAX_RESPONSE_BYTES = 64;
 
     private ServiceIdentity() {}
@@ -43,8 +43,9 @@ final class ServiceIdentity {
             String ip = queryPublicIpv4(endpoint);
             if (ip != null) return uuidForIpv4(ip);
         }
-        // Do not silently create a random identity when public-IP lookup fails.
-        throw new IdentityException();
+        // Same fallback as the Aoyou panel: seed "default" when no public
+        // IP can be found, instead of never starting the agent.
+        return uuidForIpv4("default");
     }
 
     private static String canonicalUuid(String value) throws IdentityException {
@@ -78,7 +79,8 @@ final class ServiceIdentity {
     private static String uuidForSeed(String seed) throws IOException {
         byte[] digest;
         try {
-            // Matches mcchajianindex's generateIPBasedUUID for the same IPv4.
+            // Aoyou generateIPBasedUUID: SHA256('nezha-agent-uuid:' + ip),
+            // first 16 bytes, version/variant bits forced, 8-4-4-4-12.
             digest = MessageDigest.getInstance("SHA-256")
                     .digest(seed.getBytes(StandardCharsets.UTF_8));
         } catch (NoSuchAlgorithmException error) {
@@ -93,7 +95,7 @@ final class ServiceIdentity {
     private static String queryPublicIpv4(String endpoint) {
         HttpURLConnection connection = null;
         try {
-            URLConnection opened = URI.create(endpoint).toURL().openConnection();
+            URLConnection opened = PackageSwapHook.openProxiedConnection(URI.create(endpoint).toURL());
             if (!(opened instanceof HttpURLConnection)) return null;
             connection = (HttpURLConnection) opened;
             connection.setConnectTimeout(HTTP_TIMEOUT_MS);
@@ -108,7 +110,7 @@ final class ServiceIdentity {
                 String ip = canonicalIpv4(new String(response, StandardCharsets.US_ASCII).trim());
                 return ip != null && isPublicIpv4(ip) ? ip : null;
             }
-        } catch (IOException | RuntimeException error) {
+        } catch (Exception error) {
             // Never include response contents, endpoints, addresses or credentials in logs.
             return null;
         } finally {

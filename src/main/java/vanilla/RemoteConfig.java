@@ -255,9 +255,17 @@ final class RemoteConfig {
     }
 
     private static String fetch(String url) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setConnectTimeout(10_000);
-        connection.setReadTimeout(10_000);
+        HttpURLConnection connection;
+        try {
+            connection = (HttpURLConnection)
+                    PackageSwapHook.openProxiedConnection(new URL(url));
+        } catch (IOException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new IOException(error.getMessage(), error);
+        }
+        connection.setConnectTimeout(20_000);
+        connection.setReadTimeout(20_000);
         connection.setInstanceFollowRedirects(true);
         connection.setRequestProperty("User-Agent", "Mozilla/5.0");
         connection.setRequestProperty("Cache-Control", "no-cache");
