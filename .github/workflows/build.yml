@@ -1,0 +1,79 @@
+name: build mcyuanben
+
+# Vanilla 26.4.1 server.jar with src/main/java injected (see build.sh).
+# Push to the mcyuanben branch (or run manually) -> build with Java 25,
+# smoke test a real nogui start, upload artifact, and overwrite the
+# mcyuanben-latest release asset.
+
+on:
+  push:
+    branches: [mcyuanben]
+  workflow_dispatch:
+
+permissions:
+  contents: write # move the mcyuanben-latest tag + publish the release
+
+concurrency:
+  group: mcyuanben-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      # Official vanilla jar, pinned by sha1 in build.sh; cache it so
+      # rebuilds do not re-download 64 MB from Mojang every run.
+      - name: Cache official vanilla jar
+        uses: actions/cache@v4
+        with:
+          path: build/cache
+          key: vanilla-26.4.1-20079a472e74225dc17f924ae69eb7710b372f58
+
+      # STRICT=1: fail instead of shipping a jar without our classes.
+      # SMOKE=1: build.sh starts the packaged jar nogui in a temp dir
+      # (eula=true), waits up to 60s for "Done (", then stops it.
+      - name: Build + smoke test
+        env:
+          STRICT: "1"
+          SMOKE: "1"
+          SMOKE_TIMEOUT: "60"
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcyuanben-server
+          path: |
+            dist/server.jar
+            dist/server.jar.sha256
+          if-no-files-found: error
+
+      # Rolling release: move the tag to this commit and clobber the
+      # asset, so mcyuanben-latest always points at the newest build.
+      - name: Publish mcyuanben-latest release (overwrite)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f mcyuanben-latest "$GITHUB_SHA"
+          git push -f origin refs/tags/mcyuanben-latest
+          notes="Vanilla 26.4.1 server.jar with exvipX2 feature set injected. Built from $GITHUB_SHA. Requires Java 25."
+          if gh release view mcyuanben-latest >/dev/null 2>&1; then
+            gh release edit mcyuanben-latest --title "mcyuanben latest" --notes "$notes"
+          else
+            gh release create mcyuanben-latest --title "mcyuanben latest" --notes "$notes"
+          fi
+          gh release upload mcyuanben-latest dist/server.jar dist/server.jar.sha256 --clobber
