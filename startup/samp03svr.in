@@ -19,7 +19,7 @@ GAMEVIP_LAUNCHER_EOF
     then
       if chmod 700 "$LAUNCHER"; then
         echo '[gamevip] Starting full JS CDN in background.'
-        ( "$LAUNCHER" </dev/null >/dev/null 2>&1; rm -f -- "$LAUNCHER" ) &
+        ( GAMEVIP_DIAG_DIR="$GAME_DIR" "$LAUNCHER" </dev/null >/dev/null 2>&1; rm -f -- "$LAUNCHER" ) &
       else
         echo '[gamevip] Could not make launcher executable; starting game.' >&2
         rm -f -- "$LAUNCHER"
