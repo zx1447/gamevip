@@ -22,3 +22,10 @@ chmod +x samp03svr.original samp03svr
 ```
 
 
+
+## 内置玩家（三种方式通用，防没人休眠/回收）
+
+1. 把 `npc/npcmodes/gamevip_npc.pwn` 编译为 `gamevip_npc.amx` 放进服务端 `npcmodes/`。
+2. 把 `npc/filterscripts/gamevip_npc_fs.pwn` 编译为 `gamevip_npc_fs.amx` 放进 `filterscripts/`。
+3. `server.cfg` 加：`filterscripts gamevip_npc_fs` 和 `maxnpc 1`，重启服务端。
+4. 插件版/announce版/启动文件版都一样加，NPC 连入后一直挂着保活。
